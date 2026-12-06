@@ -12,17 +12,15 @@ public class ValidationResult {
 
     public List<String> headers = new ArrayList<>();
 
-    public List<List<String>> validData =
-            new ArrayList<>();
+    public List<List<String>> validData = new ArrayList<>();
 
-    public List<String> rejectionReasons =
-            new ArrayList<>();
+    public List<List<String>> rejectedData = new ArrayList<>();
 
-    public List<Integer> validRowNumbers =
-            new ArrayList<>();
+    public List<String> rejectionReasons = new ArrayList<>();
 
-    public List<Integer> rejectedRowNumbers =
-            new ArrayList<>();
+    public List<Integer> validRowNumbers = new ArrayList<>();
+
+    public List<Integer> rejectedRowNumbers = new ArrayList<>();
 
     public int[] columnCleaned;
 }

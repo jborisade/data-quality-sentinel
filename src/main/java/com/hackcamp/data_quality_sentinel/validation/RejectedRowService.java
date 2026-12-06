@@ -5,21 +5,16 @@ import java.util.List;
 
 public class RejectedRowService {
 
-    // Collect broken rows from CSV validation
-    public List<RejectedRow> collectBrokenRows(
-            ValidationResult result) {
+    public List<RejectedRow> collectBrokenRows(ValidationResult result) {
 
-        List<RejectedRow> rejectedRows =
-                new ArrayList<>();
+        List<RejectedRow> rejectedRows = new ArrayList<>();
 
-        for (int i = 0;
-             i < result.rejectedRowNumbers.size(); i++) {
+        for (int i = 0; i < result.rejectedRowNumbers.size(); i++) {
 
             RejectedRow rejected = new RejectedRow(
                     result.rejectedRowNumbers.get(i),
                     null,
-                    "Entire row",
-                    null,
+                    result.rejectedData.get(i),
                     result.rejectionReasons.get(i)
             );
 
@@ -29,9 +24,7 @@ public class RejectedRowService {
         return rejectedRows;
     }
 
-    // Count rejected rows without counting duplicates
-    public long countRejectedRows(
-            List<RejectedRow> rejectedRows) {
+    public long countRejectedRows(List<RejectedRow> rejectedRows) {
 
         return rejectedRows.stream()
                 .map(RejectedRow::rowNum)

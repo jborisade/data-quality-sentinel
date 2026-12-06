@@ -18,7 +18,6 @@ public class RawDatasetRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    // Create a separate raw table for the uploaded dataset.
     public void createRawTable(Long datasetId, int columnCount) {
 
         if (datasetId == null || datasetId <= 0) {
@@ -49,7 +48,6 @@ public class RawDatasetRepository {
         jdbcTemplate.execute(sql.toString());
     }
 
-    // Save the original CSV headers in dataset_columns.
     public void saveColumnHeaders(Long datasetId, List<String> headers) {
 
         String sql = """
@@ -59,7 +57,6 @@ public class RawDatasetRepository {
                 """;
 
         for (int i = 0; i < headers.size(); i++) {
-
             jdbcTemplate.update(
                     sql,
                     datasetId,
@@ -69,12 +66,20 @@ public class RawDatasetRepository {
         }
     }
 
-    // Insert CSV data into the raw table in batches of 1,000.
     public void insertRows(Long datasetId, CsvData csvData) {
 
         String tableName = "ds_" + datasetId + "_raw";
 
         int columnCount = csvData.getHeaders().size();
+
+        List<List<String>> rows = csvData.getRows();
+        List<Integer> rowNumbers = csvData.getRowNumbers();
+
+        if (rows.size() != rowNumbers.size()) {
+            throw new IllegalArgumentException(
+                    "CSV rows and original row numbers do not match."
+            );
+        }
 
         StringBuilder sql = new StringBuilder();
 
@@ -83,7 +88,9 @@ public class RawDatasetRepository {
                 .append("` (row_num");
 
         for (int i = 1; i <= columnCount; i++) {
-            sql.append(", c").append(i).append("");
+            sql.append(", `c")
+                    .append(i)
+                    .append("`");
         }
 
         sql.append(") VALUES (?");
@@ -93,8 +100,6 @@ public class RawDatasetRepository {
         }
 
         sql.append(")");
-
-        List<List<String>> rows = csvData.getRows();
 
         for (int start = 0; start < rows.size(); start += BATCH_SIZE) {
 
@@ -108,13 +113,14 @@ public class RawDatasetRepository {
 
                 if (row.size() != columnCount) {
                     throw new IllegalArgumentException(
-                            "CSV row has an inconsistent number of columns.");
+                            "CSV row has an inconsistent number of columns."
+                    );
                 }
 
                 Object[] values = new Object[columnCount + 1];
 
-                // Row numbers start at 1.
-                values[0] = (long) i + 1;
+                // Preserve the original CSV row number.
+                values[0] = rowNumbers.get(i);
 
                 for (int j = 0; j < columnCount; j++) {
                     values[j + 1] = row.get(j);
@@ -127,12 +133,17 @@ public class RawDatasetRepository {
         }
     }
 
-    // Import the headers and rows into the raw dataset table.
     public void importCsv(Long datasetId, CsvData csvData) {
 
-        createRawTable(datasetId, csvData.getHeaders().size());
+        createRawTable(
+                datasetId,
+                csvData.getHeaders().size()
+        );
 
-        saveColumnHeaders(datasetId, csvData.getHeaders());
+        saveColumnHeaders(
+                datasetId,
+                csvData.getHeaders()
+        );
 
         insertRows(datasetId, csvData);
     }

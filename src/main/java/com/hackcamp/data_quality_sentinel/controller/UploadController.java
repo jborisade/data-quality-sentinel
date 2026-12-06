@@ -1,8 +1,13 @@
 package com.hackcamp.data_quality_sentinel.controller;
 
+import com.hackcamp.data_quality_sentinel.repository.RunRepository;
+import com.hackcamp.data_quality_sentinel.repository.RejectedRowRepository;
 import com.hackcamp.data_quality_sentinel.service.CsvData;
 import com.hackcamp.data_quality_sentinel.service.CsvImportService;
 import com.hackcamp.data_quality_sentinel.service.DatasetService;
+import com.hackcamp.data_quality_sentinel.validation.RejectedRow;
+import com.hackcamp.data_quality_sentinel.validation.RejectedRowService;
+import com.hackcamp.data_quality_sentinel.validation.ValidationResult;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,24 +20,32 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 
 @RestController
 @RequestMapping("/api/datasets")
 public class UploadController {
 
-    // Temporary user ID until authentication is integrated.
     private static final Long TEST_USER_ID = 1L;
 
     private final CsvImportService csvImportService;
     private final DatasetService datasetService;
+    private final RunRepository runRepository;
+    private final RejectedRowRepository rejectedRowRepository;
+    private final RejectedRowService rejectedRowService;
 
     public UploadController(
             CsvImportService csvImportService,
-            DatasetService datasetService) {
+            DatasetService datasetService,
+            RunRepository runRepository,
+            RejectedRowRepository rejectedRowRepository) {
 
         this.csvImportService = csvImportService;
         this.datasetService = datasetService;
+        this.runRepository = runRepository;
+        this.rejectedRowRepository = rejectedRowRepository;
+        this.rejectedRowService = new RejectedRowService();
     }
 
     @PostMapping("/upload")
@@ -40,19 +53,16 @@ public class UploadController {
             @RequestParam("file") MultipartFile file) {
 
         try {
-            // 1. Check that a file was uploaded.
             if (file.isEmpty()) {
                 return ResponseEntity.badRequest()
                         .body("Please upload a CSV file.");
             }
 
-            // 2. Enforce the 5 MB file-size limit.
             if (file.getSize() > 5 * 1024 * 1024) {
                 return ResponseEntity.badRequest()
                         .body("File cannot be larger than 5 MB.");
             }
 
-            // 3. Check the file extension.
             String filename = file.getOriginalFilename();
 
             if (filename == null ||
@@ -61,7 +71,6 @@ public class UploadController {
                         .body("Only CSV files are allowed.");
             }
 
-            // 4. Read and validate the file contents.
             byte[] fileBytes = file.getBytes();
 
             String content = new String(
@@ -81,13 +90,17 @@ public class UploadController {
                         .body("File contains invalid binary content.");
             }
 
-            // 5. Calculate the SHA-256 file hash.
             String fileHash = calculateSha256(fileBytes);
 
-            // 6. Parse and validate the CSV.
-            CsvData csvData = csvImportService.readCsv(file);
+            ValidationResult validationResult =
+                    csvImportService.validateCsv(file);
 
-            // 7. Save dataset metadata and import its contents.
+           CsvData csvData = new CsvData(
+        validationResult.headers,
+        validationResult.validData,
+        validationResult.validRowNumbers
+);
+
             Long datasetId = datasetService.importDataset(
                     TEST_USER_ID,
                     filename,
@@ -95,15 +108,41 @@ public class UploadController {
                     csvData
             );
 
-            // 8. Return the upload results.
-            return ResponseEntity.ok(Map.of(
-                    "message", "CSV uploaded successfully.",
-                    "datasetId", datasetId,
-                    "filename", filename,
-                    "fileHash", fileHash,
-                    "rowCount", csvData.getRows().size(),
-                    "columnCount", csvData.getHeaders().size(),
-                    "headers", csvData.getHeaders()
+            Long runId = runRepository.createRun(datasetId);
+
+            List<RejectedRow> rejectedRows =
+                    rejectedRowService.collectBrokenRows(
+                            validationResult
+                    );
+
+            if (!rejectedRows.isEmpty()) {
+                rejectedRowRepository.saveRejectedRows(
+                        runId,
+                        datasetId,
+                        rejectedRows
+                );
+            }
+
+            runRepository.completeRun(
+                    runId,
+                    validationResult.totalRows,
+                    validationResult.validRows,
+                    validationResult.brokenRows
+            );
+
+            return ResponseEntity.ok(Map.ofEntries(
+                    Map.entry("message",
+                            "CSV uploaded and validated successfully."),
+                    Map.entry("datasetId", datasetId),
+                    Map.entry("runId", runId),
+                    Map.entry("filename", filename),
+                    Map.entry("fileHash", fileHash),
+                    Map.entry("totalRows", validationResult.totalRows),
+                    Map.entry("validRows", validationResult.validRows),
+                    Map.entry("rejectedRows", validationResult.brokenRows),
+                    Map.entry("cleanedValues", validationResult.cleanedValues),
+                    Map.entry("columnCount", validationResult.headers.size()),
+                    Map.entry("headers", validationResult.headers)
             ));
 
         } catch (IllegalArgumentException e) {
@@ -119,8 +158,10 @@ public class UploadController {
                     .body("Unable to calculate file hash.");
 
         } catch (Exception e) {
+            e.printStackTrace();
+
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body("CSV upload failed. Please check the database and try again.");
+                    .body("CSV upload failed. Please check the application logs.");
         }
     }
 
