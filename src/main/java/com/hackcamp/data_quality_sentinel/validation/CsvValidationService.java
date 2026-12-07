@@ -35,6 +35,16 @@ public class CsvValidationService {
             for (CSVRecord row : parser) {
 
                 result.totalRows++;
+                List<String> originalValues = new ArrayList<>();
+
+                for (String value : row) {
+                    originalValues.add(value);
+                }
+
+                result.originalRows.put(
+                        result.totalRows,
+                        originalValues
+                );
 
                 // Check for broken rows
                 if (!RowValidator.isValid(row.size(), expectedColumns)) {

@@ -68,4 +68,57 @@ public class RejectedRowServiceTest {
         assertEquals(0,
                 service.countRejectedRows(List.of()));
     }
+
+    @Test
+    void testNotNullRuleFailure() {
+
+        RejectedRowService service = new RejectedRowService();
+
+        RejectedRow row = service.collectRuleFailure(
+                3, 1L, "email", null,
+                "Email must not be empty"
+        );
+
+        assertEquals(3, row.rowNum());
+        assertEquals(1L, row.ruleId());
+        assertEquals("email", row.columnName());
+        assertNull(row.badValue());
+        assertEquals("Email must not be empty", row.reason());
+    }
+
+    @Test
+    void testUniqueRuleFailure() {
+
+        RejectedRowService service = new RejectedRowService();
+
+        RejectedRow row = service.collectRuleFailure(
+                5, 2L, "customer_id", "101",
+                "Duplicate value"
+        );
+
+        assertEquals(5, row.rowNum());
+        assertEquals(2L, row.ruleId());
+        assertEquals("customer_id", row.columnName());
+        assertEquals("101", row.badValue());
+        assertEquals("Duplicate value", row.reason());
+    }
+
+    @Test
+    void testMultipleRuleFailuresOnSameRow() {
+
+        RejectedRowService service = new RejectedRowService();
+
+        List<RejectedRow> rejectedRows = List.of(
+                service.collectRuleFailure(
+                        4, 1L, "email", null,
+                        "Missing email"),
+                service.collectRuleFailure(
+                        4, 2L, "customer_id", "101",
+                        "Duplicate customer ID")
+        );
+
+        assertEquals(2, rejectedRows.size());
+        assertEquals(1L, service.countRejectedRows(rejectedRows));
+    }
+
 }

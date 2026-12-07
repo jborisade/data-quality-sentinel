@@ -30,4 +30,16 @@ public class CleanRowService {
 
         return cleanRows;
     }
+
+    public List<List<String>> getCleanRowsForRun(
+            ValidationResult result,
+            long runId,
+            RejectedRowRepository repository) {
+
+        List<RejectedRow> rejectedRows =
+                repository.findByRunId(runId);
+
+        return getCleanRows(result, rejectedRows);
+    }
+
 }

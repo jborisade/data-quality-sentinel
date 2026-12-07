@@ -38,4 +38,42 @@ public class RejectedRowService {
                 .distinct()
                 .count();
     }
+
+
+    public void saveRejectedRows(
+            long runId,
+            long datasetId,
+            List<RejectedRow> rejectedRows,
+            RejectedRowRepository repository,
+            ValidationResult result) {
+
+        if (rejectedRows.isEmpty()) {
+            return;
+        }
+
+        repository.saveAll(
+                runId,
+                datasetId,
+                rejectedRows,
+                result.originalRows
+        );
+    }
+
+
+    public RejectedRow collectRuleFailure(
+            int rowNum,
+            Long ruleId,
+            String columnName,
+            String badValue,
+            String reason) {
+
+        return new RejectedRow(
+                rowNum,
+                ruleId,
+                columnName,
+                badValue,
+                reason
+        );
+    }
+
 }

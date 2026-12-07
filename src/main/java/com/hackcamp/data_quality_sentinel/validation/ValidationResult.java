@@ -2,9 +2,11 @@ package com.hackcamp.data_quality_sentinel.validation;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 
 public class ValidationResult {
-
+    public Map<Integer, List<String>> originalRows = new HashMap<>();
     public int totalRows = 0;
     public int validRows = 0;
     public int brokenRows = 0;

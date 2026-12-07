@@ -86,3 +86,29 @@ The validation tests do not require a database connection.
 The validation, data cleaning, rejected-row processing and CSV export functionality have been implemented and tested locally.
 
 Integration with the CSV import service, MySQL database and reporting interface is pending.
+## 9. Iteration 2 – Rejected Row Management
+
+### Implemented Features
+
+- Database storage for rejected rows.
+- Batch insertion with transaction protection.
+- Support for multiple rule failures on individual rows.
+- Storage of rule IDs, column names, incorrect values and rejection reasons.
+- Original CSV row preservation using JSON.
+- Run-specific rejected-row retrieval.
+- Run-specific clean-row filtering.
+- SQL migration for existing databases.
+
+### Testing
+
+- 38 validation unit tests.
+- Database schema verification.
+- SQL insertion and retrieval testing.
+- Multiple failure and distinct row counting tests.
+- Java repository integration test added.
+
+### Integration
+
+The rejected-row module provides functionality for integration with the CSV import service, quality rule engine and reporting interface.
+
+Full team integration and compatibility testing with the shared MySQL environment remain pending.
