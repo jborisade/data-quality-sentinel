@@ -12,15 +12,18 @@ public class CsvImportService {
 
     private final CsvValidationService csvValidationService;
 
-    public CsvImportService(
-            CsvValidationService csvValidationService) {
-
+    public CsvImportService(CsvValidationService csvValidationService) {
         this.csvValidationService = csvValidationService;
     }
 
     public ValidationResult validateCsv(MultipartFile file)
             throws IOException {
-
         return csvValidationService.validate(file);
+    }
+
+    // Used by the background upload job.
+    public ValidationResult validateCsv(byte[] fileBytes)
+            throws IOException {
+        return csvValidationService.validate(fileBytes);
     }
 }

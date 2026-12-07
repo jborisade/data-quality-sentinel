@@ -2,9 +2,12 @@ package com.hackcamp.data_quality_sentinel.controller;
 
 import com.hackcamp.data_quality_sentinel.repository.RunRepository;
 import com.hackcamp.data_quality_sentinel.repository.RejectedRowRepository;
+import com.hackcamp.data_quality_sentinel.security.CurrentUserHelper;
 import com.hackcamp.data_quality_sentinel.service.CsvData;
 import com.hackcamp.data_quality_sentinel.service.CsvImportService;
 import com.hackcamp.data_quality_sentinel.service.DatasetService;
+import com.hackcamp.data_quality_sentinel.service.UploadJob;
+import com.hackcamp.data_quality_sentinel.service.UploadJobService;
 import com.hackcamp.data_quality_sentinel.validation.RejectedRow;
 import com.hackcamp.data_quality_sentinel.validation.RejectedRowService;
 import com.hackcamp.data_quality_sentinel.validation.ValidationResult;
@@ -21,30 +24,38 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @RestController
 @RequestMapping("/api/datasets")
 public class UploadController {
 
-    private static final Long TEST_USER_ID = 1L;
+    private static final long MAX_FILE_SIZE = 5L * 1024 * 1024;
 
     private final CsvImportService csvImportService;
     private final DatasetService datasetService;
     private final RunRepository runRepository;
     private final RejectedRowRepository rejectedRowRepository;
     private final RejectedRowService rejectedRowService;
+    private final UploadJobService uploadJobService;
+    private final CurrentUserHelper currentUserHelper;
 
     public UploadController(
             CsvImportService csvImportService,
             DatasetService datasetService,
             RunRepository runRepository,
-            RejectedRowRepository rejectedRowRepository) {
+            RejectedRowRepository rejectedRowRepository,
+            UploadJobService uploadJobService,
+            CurrentUserHelper currentUserHelper) {
 
         this.csvImportService = csvImportService;
         this.datasetService = datasetService;
         this.runRepository = runRepository;
         this.rejectedRowRepository = rejectedRowRepository;
+        this.uploadJobService = uploadJobService;
+        this.currentUserHelper = currentUserHelper;
+
         this.rejectedRowService = new RejectedRowService();
     }
 
@@ -53,22 +64,38 @@ public class UploadController {
             @RequestParam("file") MultipartFile file) {
 
         try {
-            if (file.isEmpty()) {
+            Long userId = currentUserHelper.getCurrentUserId();
+
+            if (userId == null) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body("You must be logged in to upload a CSV file.");
+            }
+
+            if (file == null || file.isEmpty()) {
                 return ResponseEntity.badRequest()
                         .body("Please upload a CSV file.");
             }
 
-            if (file.getSize() > 5 * 1024 * 1024) {
+            if (file.getSize() > MAX_FILE_SIZE) {
                 return ResponseEntity.badRequest()
                         .body("File cannot be larger than 5 MB.");
             }
 
-            String filename = file.getOriginalFilename();
+            String suppliedName = file.getOriginalFilename();
 
-            if (filename == null ||
-                    !filename.toLowerCase().endsWith(".csv")) {
+            if (suppliedName == null ||
+                    !suppliedName.toLowerCase(Locale.ROOT).endsWith(".csv")) {
                 return ResponseEntity.badRequest()
                         .body("Only CSV files are allowed.");
+            }
+
+            // Remove any directory information from the supplied filename.
+            String filename = suppliedName.replace('\\', '/');
+            filename = filename.substring(filename.lastIndexOf('/') + 1);
+
+            if (filename.isBlank()) {
+                return ResponseEntity.badRequest()
+                        .body("Invalid filename.");
             }
 
             byte[] fileBytes = file.getBytes();
@@ -92,62 +119,27 @@ public class UploadController {
 
             String fileHash = calculateSha256(fileBytes);
 
-            ValidationResult validationResult =
-                    csvImportService.validateCsv(file);
-
-           CsvData csvData = new CsvData(
-        validationResult.headers,
-        validationResult.validData,
-        validationResult.validRowNumbers
-);
-
-            Long datasetId = datasetService.importDataset(
-                    TEST_USER_ID,
+            UploadJob job = new UploadJob(
+                    userId,
                     filename,
-                    fileHash,
-                    csvData
+                    fileBytes
             );
 
-            Long runId = runRepository.createRun(datasetId);
+            boolean accepted = uploadJobService.submitJob(
+                    job,
+                    submittedJob -> processUpload(submittedJob, fileHash)
+            );
 
-            List<RejectedRow> rejectedRows =
-                    rejectedRowService.collectBrokenRows(
-                            validationResult
-                    );
-
-            if (!rejectedRows.isEmpty()) {
-                rejectedRowRepository.saveRejectedRows(
-                        runId,
-                        datasetId,
-                        rejectedRows
-                );
+            if (!accepted) {
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body("You already have an upload queued or running.");
             }
 
-            runRepository.completeRun(
-                    runId,
-                    validationResult.totalRows,
-                    validationResult.validRows,
-                    validationResult.brokenRows
-            );
-
-            return ResponseEntity.ok(Map.ofEntries(
-                    Map.entry("message",
-                            "CSV uploaded and validated successfully."),
-                    Map.entry("datasetId", datasetId),
-                    Map.entry("runId", runId),
-                    Map.entry("filename", filename),
-                    Map.entry("fileHash", fileHash),
-                    Map.entry("totalRows", validationResult.totalRows),
-                    Map.entry("validRows", validationResult.validRows),
-                    Map.entry("rejectedRows", validationResult.brokenRows),
-                    Map.entry("cleanedValues", validationResult.cleanedValues),
-                    Map.entry("columnCount", validationResult.headers.size()),
-                    Map.entry("headers", validationResult.headers)
+            return ResponseEntity.accepted().body(Map.of(
+                    "message", "CSV upload accepted for background processing.",
+                    "jobId", job.getJobId(),
+                    "status", "QUEUED"
             ));
-
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest()
-                    .body(e.getMessage());
 
         } catch (IOException e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -161,8 +153,106 @@ public class UploadController {
             e.printStackTrace();
 
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body("CSV upload failed. Please check the application logs.");
+                    .body("Unable to submit the upload job.");
         }
+    }
+
+    private void processUpload(
+            UploadJob job,
+            String fileHash) {
+
+        Long runId = null;
+
+        try {
+            // Validate and clean the CSV in the background.
+            ValidationResult validationResult =
+                    csvImportService.validateCsv(job.getFileBytes());
+
+            CsvData csvData = new CsvData(
+                    validationResult.headers,
+                    validationResult.validData,
+                    validationResult.validRowNumbers
+            );
+
+            // Save dataset metadata and import valid rows.
+            Long datasetId = datasetService.importDataset(
+                    job.getUserId(),
+                    job.getFilename(),
+                    fileHash,
+                    csvData
+            );
+
+            // Create validation run.
+            runId = runRepository.createRun(datasetId);
+
+            // Collect and save rejected rows.
+            List<RejectedRow> rejectedRows =
+                    rejectedRowService.collectBrokenRows(validationResult);
+
+            if (!rejectedRows.isEmpty()) {
+                rejectedRowRepository.saveRejectedRows(
+                        runId,
+                        datasetId,
+                        rejectedRows
+                );
+            }
+
+            // Mark the validation run as completed.
+            runRepository.completeRun(
+                    runId,
+                    validationResult.totalRows,
+                    validationResult.validRows,
+                    validationResult.brokenRows
+            );
+
+        } catch (Exception e) {
+
+            if (runId != null) {
+                try {
+                    runRepository.failRun(runId);
+                } catch (Exception failureException) {
+                    e.addSuppressed(failureException);
+                }
+            }
+
+            throw new RuntimeException(
+                    "Background CSV processing failed.",
+                    e
+            );
+        }
+    }
+
+    @GetMapping("/jobs/{jobId}")
+    public ResponseEntity<?> getJobStatus(
+            @PathVariable String jobId) {
+
+        Long userId = currentUserHelper.getCurrentUserId();
+
+        if (userId == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body("You must be logged in.");
+        }
+
+        UploadJobService.JobStatus status =
+                uploadJobService.getJobStatus(jobId);
+
+        if (status == null || !status.userId().equals(userId)) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body("Upload job not found.");
+        }
+
+        return ResponseEntity.ok(Map.of(
+                "jobId", status.jobId(),
+                "status", status.status(),
+                "message", status.message(),
+                "submittedAt", status.submittedAt().toString(),
+                "startedAt", status.startedAt() == null
+                        ? ""
+                        : status.startedAt().toString(),
+                "completedAt", status.completedAt() == null
+                        ? ""
+                        : status.completedAt().toString()
+        ));
     }
 
     private String calculateSha256(byte[] fileBytes)

@@ -6,9 +6,10 @@ import org.apache.commons.csv.CSVRecord;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.Reader;
 import java.io.InputStreamReader;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,6 +25,15 @@ public class CsvValidationService {
     public ValidationResult validate(MultipartFile file) throws IOException {
         try (Reader reader = new InputStreamReader(
                 file.getInputStream(), StandardCharsets.UTF_8)) {
+            return validateReader(reader);
+        }
+    }
+
+    // Allows background jobs to validate uploaded file bytes.
+    public ValidationResult validate(byte[] fileBytes) throws IOException {
+        try (Reader reader = new InputStreamReader(
+                new ByteArrayInputStream(fileBytes),
+                StandardCharsets.UTF_8)) {
             return validateReader(reader);
         }
     }
@@ -71,7 +81,6 @@ public class CsvValidationService {
                     result.brokenRows++;
                     result.rejectedRowNumbers.add(result.totalRows);
 
-                    // Save the original contents of the rejected row.
                     List<String> originalRow = new ArrayList<>();
 
                     for (int i = 0; i < row.size(); i++) {
@@ -105,11 +114,6 @@ public class CsvValidationService {
                 result.validRowNumbers.add(result.totalRows);
                 result.validRows++;
             }
-        }
-
-        if (result.totalRows == 0) {
-            throw new IllegalArgumentException(
-                    "CSV must contain at least one data row.");
         }
 
         return result;

@@ -73,4 +73,21 @@ public class RunRepository {
             );
         }
     }
+
+    public void failRun(Long runId) {
+        String sql = """
+                UPDATE runs
+                SET completed_at = CURRENT_TIMESTAMP,
+                    status = 'FAILED'
+                WHERE id = ?
+                """;
+
+        int updated = jdbcTemplate.update(sql, runId);
+
+        if (updated != 1) {
+            throw new IllegalStateException(
+                    "Failed to mark validation run as failed."
+            );
+        }
+    }
 }

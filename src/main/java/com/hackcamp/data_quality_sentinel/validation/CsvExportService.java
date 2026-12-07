@@ -6,6 +6,7 @@ import org.apache.commons.csv.CSVPrinter;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.util.List;
+import java.util.stream.Collectors;
 
 public class CsvExportService {
 
@@ -16,8 +17,7 @@ public class CsvExportService {
         StringWriter writer = new StringWriter();
 
         CSVFormat format = CSVFormat.DEFAULT.builder()
-                .setHeader("Row Number", "Column",
-                        "Incorrect Value", "Reason")
+                .setHeader("Row Number", "Rejected Row Data", "Reason")
                 .get();
 
         try (CSVPrinter printer =
@@ -25,10 +25,13 @@ public class CsvExportService {
 
             for (RejectedRow row : rejectedRows) {
 
+                String rowData = row.rowData().stream()
+                        .map(this::safeValue)
+                        .collect(Collectors.joining(" | "));
+
                 printer.printRecord(
                         row.rowNum(),
-                        safeValue(row.columnName()),
-                        safeValue(row.badValue()),
+                        rowData,
                         safeValue(row.reason())
                 );
             }
