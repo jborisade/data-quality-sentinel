@@ -1,0 +1,150 @@
+/**
+ * js/pages/index.js
+ * ---------------------------------------------------------------------------
+ * Dashboard: lists the signed-in user's datasets, their latest server-supplied
+ * score, and a small trend line for recent runs.
+ */
+import { ApiError, listDatasets, listRuns } from '../api.js';
+import { createSparkline } from '../chart.js';
+import {
+  el,
+  buildTable,
+  showLoading,
+  showError,
+  formatNumber,
+  formatScore,
+  pageUrl,
+  setTitle,
+} from '../dom.js';
+import { SCORE_WARN_BELOW } from '../config.js';
+import { initLayout } from '../layout.js';
+
+const main = document.getElementById('main');
+
+await initLayout();
+setTitle('Datasets');
+
+const content = el('section', { 'aria-labelledby': 'page-title' });
+const header = el(
+  'div',
+  { class: 'page-header' },
+  el(
+    'div',
+    {},
+    el('h1', { id: 'page-title' }, 'Datasets'),
+    el('p', { class: 'subtitle' }, 'Upload a CSV or open a dataset to review its quality.')
+  ),
+  el('div', { class: 'actions' }, el('a', { class: 'btn', href: 'upload.html' }, 'Upload CSV'))
+);
+const results = el('div', { id: 'dataset-results', 'aria-live': 'polite' });
+content.append(header, results);
+main.replaceChildren(content);
+
+await loadDatasets();
+
+async function loadDatasets() {
+  showLoading(results, 'Loading datasets…');
+  try {
+    const datasets = await listDatasets();
+    if (!Array.isArray(datasets)) throw new Error('The datasets response was not a list.');
+
+    if (datasets.length === 0) {
+      results.replaceChildren(
+        el(
+          'div',
+          { class: 'empty-state' },
+          el('h2', {}, 'No datasets yet'),
+          el('p', {}, 'Upload your first CSV to start profiling data and checking its quality.'),
+          el('a', { class: 'btn', href: 'upload.html' }, 'Upload your first CSV')
+        )
+      );
+      return;
+    }
+
+    // Runs provide the sparkline and the run ID for the report link. The API
+    // contract does not promise an ordering, so sort by timestamp here.
+    const rows = await Promise.all(
+      datasets.map(async (dataset) => {
+        // History is loaded separately from dataset metadata. If the dataset
+        // is deleted between these two requests, keep the dashboard usable.
+        let runs = [];
+        try {
+          runs = await listRuns(dataset.id);
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 404) throw error;
+        }
+        const orderedRuns = sortRuns(Array.isArray(runs) ? runs : []);
+        const latestRun = orderedRuns.length ? orderedRuns[orderedRuns.length - 1] : null;
+        return { ...dataset, runs: orderedRuns, latestRun };
+      })
+    );
+
+    const table = buildTable({
+      caption: 'Your datasets',
+      columns: [
+        {
+          label: 'Dataset',
+          rowHeader: true,
+          render: (row) => el('a', { href: pageUrl('profile.html', { datasetId: row.id }) }, row.name),
+        },
+        { label: 'Rows', value: (row) => formatNumber(row.rowCount), numeric: true },
+        {
+          label: 'Latest score',
+          numeric: true,
+          render: (row) => scoreCell(row.latestScore),
+        },
+        {
+          label: 'Trend',
+          render: (row) => createSparkline(
+            row.runs.slice(-8),
+            `Recent quality score trend for ${row.name}`
+          ),
+        },
+        {
+          label: 'Actions',
+          render: (row) => datasetActions(row),
+        },
+      ],
+      rows,
+      emptyMessage: 'No datasets yet. Upload a CSV to begin.',
+    });
+
+    results.replaceChildren(table);
+  } catch (error) {
+    showError(results, error, { retry: loadDatasets });
+  }
+}
+
+function scoreCell(score) {
+  if (typeof score !== 'number' || !Number.isFinite(score)) {
+    return el('span', { class: 'muted' }, 'No runs yet');
+  }
+  const low = score < SCORE_WARN_BELOW;
+  return el('span', { class: low ? 'score-inline is-low' : 'score-inline' }, `${formatScore(score)}%`);
+}
+
+function datasetActions(dataset) {
+  const reportUrl = dataset.latestRun
+    ? pageUrl('report.html', { datasetId: dataset.id, runId: dataset.latestRun.runId })
+    : pageUrl('report.html', { datasetId: dataset.id });
+
+  return el(
+    'div',
+    { class: 'actions' },
+    el('a', { href: pageUrl('profile.html', { datasetId: dataset.id }) }, 'Profile'),
+    el('a', { href: pageUrl('rules.html', { datasetId: dataset.id }) }, 'Rules'),
+    el('a', { href: reportUrl }, 'Report'),
+    el('a', { href: pageUrl('history.html', { datasetId: dataset.id }) }, 'History')
+  );
+}
+
+function sortRuns(runs) {
+  return runs.slice().sort((a, b) => {
+    const aTime = Date.parse(a.startedAt);
+    const bTime = Date.parse(b.startedAt);
+    if (!Number.isFinite(aTime) && !Number.isFinite(bTime)) return 0;
+    if (!Number.isFinite(aTime)) return -1;
+    if (!Number.isFinite(bTime)) return 1;
+    return aTime - bTime;
+  });
+}

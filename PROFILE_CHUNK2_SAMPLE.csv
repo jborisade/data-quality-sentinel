@@ -1,0 +1,9 @@
+name,age,city
+Alice,30,London
+Bob,25,Manchester
+Alice,20,London
+,35, 
+Carol,,Birmingham
+"  ",0,""
+Dina,100,Leeds
+alice,40,London

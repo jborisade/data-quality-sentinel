@@ -1,59 +1,132 @@
-package com.hackcamp.data_quality_sentinel.service; // Service layer for registration, auth, and lockout
+package com.hackcamp.data_quality_sentinel.service;
 
-import com.hackcamp.data_quality_sentinel.model.User; // User domain model
-import com.hackcamp.data_quality_sentinel.repository.UserRepository; // Database repository for users
-import org.springframework.security.authentication.LockedException; // Signals account is locked
-import org.springframework.security.core.Authentication; // Current security authentication token
-import org.springframework.security.core.context.SecurityContextHolder; // Holds current thread's security context
-import org.springframework.security.core.userdetails.UserDetails; // Spring Security user representation
-import org.springframework.security.core.userdetails.UserDetailsService; // Hook used by Spring Security login
-import org.springframework.security.core.userdetails.UsernameNotFoundException; // Thrown when email is not found
-import org.springframework.security.crypto.password.PasswordEncoder; // BCrypt password encoder/matcher
-import org.springframework.stereotype.Service; // Marks class as a Spring service bean
+import com.hackcamp.data_quality_sentinel.model.User;
+import com.hackcamp.data_quality_sentinel.repository.UserRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.security.authentication.AccountExpiredException;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.CredentialsExpiredException;
+import org.springframework.security.authentication.DisabledException;
+import org.springframework.security.authentication.LockedException;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.stereotype.Service;
 
-import java.time.Duration; // Time span for lock duration
-import java.time.Instant; // Current timestamp for tracking lockout expiry
-import java.util.Map; // Map interface for lockout tracking
-import java.util.concurrent.ConcurrentHashMap; // Thread-safe map for concurrent requests
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 @Service
 public class AuthService implements UserDetailsService {
 
-    private static final int MAX_FAILED_ATTEMPTS = 5; // Lock account after 5 failed attempts
-    private static final Duration LOCK_DURATION = Duration.ofMinutes(5); // Lockout lasts 5 minutes
+    private static final Logger logger = LoggerFactory.getLogger(AuthService.class);
 
-    private final UserRepository userRepository; // Repository for reading/writing users
-    private final PasswordEncoder passwordEncoder; // BCrypt encoder configured in SecurityConfig
-    private final Map<String, LockoutState> lockouts = new ConcurrentHashMap<>(); // Tracks failed attempts per email
+    private static final int MAX_FAILED_ATTEMPTS = 5;
+    private static final Duration LOCK_DURATION = Duration.ofMinutes(5);
+    private static final Duration ATTEMPT_WINDOW = Duration.ofMinutes(15);
+    private static final int MAX_TRACKED_EMAILS = 10_000;
+    private static final int MIN_PASSWORD_CHARACTERS = 8;
+    // BCrypt only processes up to 72 UTF-8 bytes. Reject longer passwords
+    // rather than silently treating different long passwords as identical.
+    private static final int MAX_BCRYPT_PASSWORD_BYTES = 72;
+    private static final Pattern EMAIL_PATTERN =
+            Pattern.compile("^[^\\s@]+@[^\\s@]+[.][^\\s@]+$");
+
+    private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
+
+    // This in-memory lockout is suitable for a single local demo instance only.
+    // It is bounded and cleared on restart; a deployed multi-instance service
+    // should move rate limiting to a shared store or gateway.
+    private final Map<String, LockoutState> lockouts = new ConcurrentHashMap<>();
 
     public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder) {
-        this.userRepository = userRepository; // Inject UserRepository
-        this.passwordEncoder = passwordEncoder; // Inject PasswordEncoder
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
     }
 
-    public boolean registerUser(String normalizedEmail, String rawPassword) {
-        // Reject duplicate emails before hashing/inserting
-        if (userRepository.findByEmail(normalizedEmail).isPresent()) {
+    public static String normalizeEmail(String email) {
+        return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
+    }
+
+    public static boolean isValidEmail(String email) {
+        return email != null
+                && email.length() <= 254
+                && EMAIL_PATTERN.matcher(email).matches();
+    }
+
+    /**
+     * Masks an email before it is written to a log. Invalid and missing values
+     * are replaced completely rather than risking disclosure of submitted text.
+     */
+    public static String maskEmail(String email) {
+        if (email == null || email.isBlank()) {
+            return "<unknown>";
+        }
+
+        String candidate = email.trim();
+        if (!isValidEmail(candidate)) {
+            return "<invalid-email>";
+        }
+
+        int atIndex = candidate.indexOf('@');
+        String localPart = candidate.substring(0, atIndex);
+        String domain = candidate.substring(atIndex + 1);
+        int firstCharacter = localPart.codePointAt(0);
+        // Do not let unusual control characters or malformed domain text reach logs.
+        if (Character.isISOControl(firstCharacter) || !domain.matches("[A-Za-z0-9.-]+")) {
+            return "<invalid-email>";
+        }
+        return new String(Character.toChars(firstCharacter)) + "***@" + domain;
+    }
+
+    public static boolean isValidPassword(String password) {
+        if (password == null || password.length() < MIN_PASSWORD_CHARACTERS) {
             return false;
         }
-        String hashedPassword = passwordEncoder.encode(rawPassword); // Hash plain password with BCrypt
-        return userRepository.save(normalizedEmail, hashedPassword); // Persist new user to MySQL
+        return password.getBytes(StandardCharsets.UTF_8).length <= MAX_BCRYPT_PASSWORD_BYTES;
+    }
+
+    public boolean registerUser(String email, String rawPassword) {
+        String normalizedEmail = normalizeEmail(email);
+        if (!isValidEmail(normalizedEmail)) {
+            throw new IllegalArgumentException("Please enter a valid email address.");
+        }
+        if (!isValidPassword(rawPassword)) {
+            throw new IllegalArgumentException(
+                    "Password must be at least 8 characters and no more than 72 UTF-8 bytes.");
+        }
+
+        // Every valid registration attempt performs the same BCrypt operation
+        // and attempts the same INSERT. UserRepository handles the unique-email
+        // constraint and returns false for an existing address, avoiding a
+        // separate existence lookup that would make timing comparisons easier.
+        String hashedPassword = passwordEncoder.encode(rawPassword);
+        return userRepository.save(normalizedEmail, hashedPassword);
     }
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
-        String normalizedEmail = username == null ? "" : username.trim().toLowerCase(); // Normalize email lookup key
+        String normalizedEmail = normalizeEmail(username);
 
-        // Block authentication if the account is currently inside its 5-minute lockout window
         if (isLocked(normalizedEmail)) {
             throw new LockedException("Account temporarily locked due to too many failed login attempts.");
         }
 
-        // Look up stored user by email or throw UsernameNotFoundException
         User user = userRepository.findByEmail(normalizedEmail)
                 .orElseThrow(() -> new UsernameNotFoundException("User not found"));
 
-        // Return Spring Security UserDetails using stored BCrypt hash and default USER role
         return org.springframework.security.core.userdetails.User
                 .withUsername(user.getEmail())
                 .password(user.getPasswordHash())
@@ -62,57 +135,206 @@ public class AuthService implements UserDetailsService {
     }
 
     public void recordFailedLogin(String username) {
-        String key = username == null ? "" : username.trim().toLowerCase(); // Normalize email key
+        recordFailedLogin(username, "unknown", "authentication_failed");
+    }
+
+    /**
+     * Records one failed authentication without ever logging the submitted
+     * email, password, password hash, or exception message.
+     *
+     * @return the current failed-attempt count, or zero when it was not tracked
+     */
+    public int recordFailedLogin(String username, String clientIp, String failureReason) {
+        String key = normalizeEmail(username);
+        String safeIp = safeClientIp(clientIp);
+        String safeReason = safeFailureReason(failureReason);
         if (key.isBlank()) {
-            return; // Ignore empty login submissions
+            logger.warn(
+                    "event=login_failed email={} clientIp={} reason={} failedAttempts=0 attemptTracking=skipped",
+                    maskEmail(username), safeIp, safeReason);
+            return 0;
         }
 
-        Instant now = Instant.now(); // Capture current time
-        lockouts.compute(key, (k, state) -> {
-            // Reset previous state if first attempt or prior lockout window has already expired
-            if (state == null || (state.lockedUntil != null && now.isAfter(state.lockedUntil))) {
-                return new LockoutState(1, null);
+        Instant now = Instant.now();
+        if (!lockouts.containsKey(key) && lockouts.size() >= MAX_TRACKED_EMAILS) {
+            purgeOldAttempts(now);
+            // Do not allow arbitrary email submissions to grow this map forever.
+            if (lockouts.size() >= MAX_TRACKED_EMAILS) {
+                logger.warn(
+                        "event=login_failed email={} clientIp={} reason={} failedAttempts=0 attemptTracking=capacity_reached",
+                        maskEmail(key), safeIp, safeReason);
+                return 0;
             }
-            int nextCount = state.failedAttempts + 1; // Increment failed attempt counter
-            if (nextCount >= MAX_FAILED_ATTEMPTS) {
-                return new LockoutState(nextCount, now.plus(LOCK_DURATION)); // Lock for 5 minutes at 5 failures
+        }
+
+        int[] failedAttempts = {0};
+        boolean[] lockActivated = {false};
+        boolean[] lockAlreadyActive = {false};
+        Instant[] lockedUntil = {null};
+
+        lockouts.compute(key, (email, state) -> {
+            if (state == null
+                    || now.isAfter(state.lastAttemptAt().plus(ATTEMPT_WINDOW))
+                    || (state.lockedUntil() != null && !now.isBefore(state.lockedUntil()))) {
+                failedAttempts[0] = 1;
+                return new LockoutState(1, null, now);
             }
-            return new LockoutState(nextCount, null); // Keep counting without lock yet
+            // Do not extend an active lockout when the same email is retried.
+            if (state.lockedUntil() != null && now.isBefore(state.lockedUntil())) {
+                failedAttempts[0] = state.failedAttempts();
+                lockAlreadyActive[0] = true;
+                lockedUntil[0] = state.lockedUntil();
+                return state;
+            }
+
+            int nextCount = state.failedAttempts() + 1;
+            Instant newLockedUntil = nextCount >= MAX_FAILED_ATTEMPTS ? now.plus(LOCK_DURATION) : null;
+            failedAttempts[0] = nextCount;
+            if (newLockedUntil != null) {
+                lockActivated[0] = true;
+                lockedUntil[0] = newLockedUntil;
+            }
+            return new LockoutState(nextCount, newLockedUntil, now);
+        });
+
+        String maskedEmail = maskEmail(key);
+        logger.warn(
+                "event=login_failed email={} clientIp={} reason={} failedAttempts={}",
+                maskedEmail, safeIp, safeReason, failedAttempts[0]);
+
+        if (lockActivated[0]) {
+            logger.warn(
+                    "event=account_lockout email={} clientIp={} status=locked reason=threshold_reached failedAttempts={} lockDurationSeconds={}",
+                    maskedEmail, safeIp, failedAttempts[0], LOCK_DURATION.toSeconds());
+        } else if (lockAlreadyActive[0]) {
+            long remainingSeconds = Math.max(0L, Duration.between(now, lockedUntil[0]).toSeconds());
+            logger.warn(
+                    "event=account_lockout email={} clientIp={} status=active failedAttempts={} remainingSeconds={}",
+                    maskedEmail, safeIp, failedAttempts[0], remainingSeconds);
+        }
+
+        return failedAttempts[0];
+    }
+
+    /**
+     * Logs an attempt rejected by Spring Security because an existing lockout
+     * was active. This method deliberately does not increment or extend it.
+     */
+    public int logActiveLockoutAttempt(String username, String clientIp) {
+        String key = normalizeEmail(username);
+        LockoutState state = key.isBlank() ? null : lockouts.get(key);
+        int failedAttempts = state == null ? 0 : state.failedAttempts();
+        long remainingSeconds = state == null || state.lockedUntil() == null
+                ? 0L
+                : Math.max(0L, Duration.between(Instant.now(), state.lockedUntil()).toSeconds());
+
+        String maskedEmail = maskEmail(username);
+        String safeIp = safeClientIp(clientIp);
+        logger.warn(
+                "event=login_failed email={} clientIp={} reason=account_locked failedAttempts={}",
+                maskedEmail, safeIp, failedAttempts);
+        logger.warn(
+                "event=account_lockout email={} clientIp={} status=active failedAttempts={} remainingSeconds={}",
+                maskedEmail, safeIp, failedAttempts, remainingSeconds);
+        return failedAttempts;
+    }
+
+    private static String safeClientIp(String clientIp) {
+        if (clientIp == null || clientIp.isBlank()) {
+            return "unknown";
+        }
+
+        String candidate = clientIp.trim();
+        if ("unknown".equalsIgnoreCase(candidate)) {
+            return "unknown";
+        }
+        // Accept only IP-address characters, preventing control characters or
+        // arbitrary header text from creating forged/multiline log entries.
+        return candidate.length() <= 64 && candidate.matches("[0-9A-Fa-f:.%]+")
+                ? candidate
+                : "unknown";
+    }
+
+    private static String safeFailureReason(String reason) {
+        if (reason == null) {
+            return "authentication_failed";
+        }
+        return switch (reason) {
+            case "bad_credentials", "account_locked", "account_disabled", "account_expired",
+                    "credentials_expired", "authentication_failed" -> reason;
+            default -> "authentication_failed";
+        };
+    }
+
+    /** Returns a fixed reason label; exception messages are intentionally ignored. */
+    public static String failureReason(AuthenticationException exception) {
+        if (exception instanceof LockedException) {
+            return "account_locked";
+        }
+        if (exception instanceof DisabledException) {
+            return "account_disabled";
+        }
+        if (exception instanceof AccountExpiredException) {
+            return "account_expired";
+        }
+        if (exception instanceof CredentialsExpiredException) {
+            return "credentials_expired";
+        }
+        if (exception instanceof BadCredentialsException) {
+            return "bad_credentials";
+        }
+        return "authentication_failed";
+    }
+
+    private void purgeOldAttempts(Instant now) {
+        Instant cutoff = now.minus(ATTEMPT_WINDOW);
+        lockouts.entrySet().removeIf(entry -> {
+            LockoutState state = entry.getValue();
+            boolean old = state.lastAttemptAt().isBefore(cutoff);
+            boolean notCurrentlyLocked = state.lockedUntil() == null || !now.isBefore(state.lockedUntil());
+            return old && notCurrentlyLocked;
         });
     }
 
     public void recordSuccessfulLogin(String username) {
-        String key = username == null ? "" : username.trim().toLowerCase(); // Normalize email key
-        lockouts.remove(key); // Clear any prior failed attempt counter on successful login
+        String key = normalizeEmail(username);
+        lockouts.remove(key);
         userRepository.findByEmail(key)
-                .ifPresent(user -> userRepository.updateLastLogin(user.getId(), Instant.now())); // Update last_login_at
+                .ifPresent(user -> userRepository.updateLastLogin(user.getId(), Instant.now()));
     }
 
     public boolean isLocked(String username) {
-        String key = username == null ? "" : username.trim().toLowerCase(); // Normalize email key
-        LockoutState state = lockouts.get(key); // Fetch current lockout state
-        if (state == null || state.lockedUntil == null) {
-            return false; // Not locked
-        }
-        if (Instant.now().isAfter(state.lockedUntil)) {
-            lockouts.remove(key); // Lockout expired, so clear state
+        String key = normalizeEmail(username);
+        LockoutState state = lockouts.get(key);
+        if (state == null || state.lockedUntil() == null) {
             return false;
         }
-        return true; // Still locked
-    }
-
-    public Long getCurrentUserId() {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication(); // Read active session auth
-        if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getPrincipal())) {
-            return null; // No logged-in user
+        Instant now = Instant.now();
+        if (!now.isBefore(state.lockedUntil())) {
+            lockouts.remove(key, state);
+            return false;
         }
-        String email = auth.getName(); // Logged-in user's email
-        return userRepository.findByEmail(email)
-                .map(user -> user.getId()) // Return database ID as Long
-                .orElse(null); // Return null if not found
+        return true;
     }
 
-    // Immutable record holding failed attempt count and lock expiration time
-    private record LockoutState(int failedAttempts, Instant lockedUntil) {
+    /**
+     * Gets the database ID for the authenticated session. Never take a user ID
+     * from a URL, form field or request body when checking data ownership.
+     */
+    public Long getCurrentUserId() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null
+                || !authentication.isAuthenticated()
+                || authentication instanceof AnonymousAuthenticationToken) {
+            return null;
+        }
+
+        String email = normalizeEmail(authentication.getName());
+        return userRepository.findByEmail(email)
+                .map(User::getId)
+                .orElse(null);
+    }
+
+    private record LockoutState(int failedAttempts, Instant lockedUntil, Instant lastAttemptAt) {
     }
 }

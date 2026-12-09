@@ -1,16 +1,10 @@
-package com.hackcamp.data_quality_sentinel.rules; //location of the class file
+package com.hackcamp.data_quality_sentinel.rules;
 
 import java.util.List;
-import org.springframework.jdbc.core.JdbcTemplate;
-import com.hackcamp.data_quality_sentinel.model.Failure;
-import com.hackcamp.data_quality_sentinel.model.ColumnRef;
 
+/** This interface will be used by every quality rule (e.g., NotNullRule, RangeRule). */
 public interface Rule {
-    String getType(); // "NOT NULL", "UNIQUE", "RANGE", "MIN", "MAX"...
 
-    String describe(ColumnRef col); // primary key must be unique
-
-    // returns a list of failures, if any || also Jdbc will act as a
-    // translator between Java and Sql
-    List<Failure> check(JdbcTemplate db, String table, ColumnRef col);
+    /** Returns why the row fails (e.g., "email is empty"), or null when the row passes. */
+    String check(List<String> row);
 }
