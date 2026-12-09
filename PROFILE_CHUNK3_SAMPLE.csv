@@ -1,0 +1,9 @@
+name,age,score,amount,mixed,blank,scientific
+Alice,30,1.25,1000,12,,1e3
+Bob,25,-3.5,25.50,unknown,,2.5e-2
+Alice,20,0,0,30,, -4e2 
+"",35,2.75,-10,45,,3E+2
+Carol,,10.0,5,hello,,0
+"  ",0,-1.25,100.01,60,,1.5e1
+Dina,100,4,35,75,,2
+alice,40,3.5,9,90,, -0.5 

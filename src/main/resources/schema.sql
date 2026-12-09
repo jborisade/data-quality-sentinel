@@ -3,8 +3,7 @@
 -- Database schema
 -- ==========================================
 
--- Ensure the correct database is selected
-USE data_quality_sentinel;
+-- The JDBC connection URL selects the target database.
 -- ==========================================
 -- 1. USERS TABLE
 -- ==========================================
@@ -86,6 +85,7 @@ CREATE TABLE IF NOT EXISTS rules (
     rule_type VARCHAR(50) NOT NULL,
     rule_config JSON,
     description TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT fk_rules_dataset
@@ -140,7 +140,9 @@ CREATE TABLE IF NOT EXISTS rule_results (
     CONSTRAINT fk_rule_results_rule
         FOREIGN KEY (rule_id)
         REFERENCES rules(id)
-        ON DELETE CASCADE
+        ON DELETE CASCADE,
+
+    CONSTRAINT uq_rule_results_run_rule UNIQUE (run_id, rule_id)
 );
 -- ==========================================
 -- 8. REJECTED ROWS TABLE
@@ -163,7 +165,9 @@ CREATE TABLE IF NOT EXISTS rejected_rows (
     CONSTRAINT fk_rejected_rows_dataset
         FOREIGN KEY (dataset_id)
         REFERENCES datasets(id)
-        ON DELETE CASCADE
+        ON DELETE CASCADE,
+
+    CONSTRAINT uq_rejected_rows_run_row UNIQUE (run_id, row_num)
 );
 -- ==========================================
 -- 9. AUDIT LOG TABLE
@@ -186,4 +190,33 @@ CREATE TABLE IF NOT EXISTS audit_log (
         FOREIGN KEY (dataset_id)
         REFERENCES datasets(id)
         ON DELETE SET NULL
+);
+-- ==========================================
+-- 10. REJECTED ROW DETAILS
+-- One record for each failed source-row/rule pair.
+-- ==========================================
+
+CREATE TABLE IF NOT EXISTS rejected_row_details (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    rejected_row_id BIGINT NOT NULL,
+    rule_id BIGINT NOT NULL,
+    rule_type VARCHAR(50) NOT NULL,
+    column_name VARCHAR(255) NOT NULL,
+    column_index INT NOT NULL,
+    rejected_value LONGTEXT NULL,
+    reason TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_rejected_detail_parent
+        FOREIGN KEY (rejected_row_id)
+        REFERENCES rejected_rows(id)
+        ON DELETE CASCADE,
+
+    CONSTRAINT fk_rejected_detail_rule
+        FOREIGN KEY (rule_id)
+        REFERENCES rules(id)
+        ON DELETE CASCADE,
+
+    CONSTRAINT uq_rejected_detail_parent_rule UNIQUE (rejected_row_id, rule_id),
+    INDEX idx_rejected_detail_rule (rule_id)
 );
