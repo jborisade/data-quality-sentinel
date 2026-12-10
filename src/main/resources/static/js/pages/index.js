@@ -22,6 +22,14 @@ import { initLayout } from '../layout.js';
 const main = document.getElementById('main');
 
 let ascending = true;
+const qualityFilter = el(
+  'select',
+  { class: 'btn quality-filter', 'aria-label': 'Filter by quality' },
+  el('option', { value: 'all' }, 'All datasets'),
+  el('option', { value: 'good' }, 'Good quality'),
+  el('option', { value: 'low' }, 'Needs attention'),
+  el('option', { value: 'unscored' }, 'Not yet scored')
+);
 
 const sortButton = el(
   'button',
@@ -45,6 +53,7 @@ const header = el(
 el(
   'div',
   { class: 'actions' },
+  qualityFilter,
   sortButton,
   el('a', { class: 'btn', href: 'upload.html' }, 'Upload CSV')
 )
@@ -119,7 +128,25 @@ summary.replaceChildren(
     );
 
     function renderTable() {
-  rows.sort((a, b) => {
+      const filteredRows = rows.filter(dataset => {
+  const score = dataset.latestScore;
+  const selected = qualityFilter.value;
+
+  if (selected === 'good') {
+    return Number.isFinite(score) && score >= SCORE_WARN_BELOW;
+  }
+
+  if (selected === 'low') {
+    return Number.isFinite(score) && score < SCORE_WARN_BELOW;
+  }
+
+  if (selected === 'unscored') {
+    return !Number.isFinite(score);
+  }
+
+  return true;
+});
+  filteredRows.sort((a, b) => {
     return ascending
       ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
       : b.name.localeCompare(a.name, undefined, { sensitivity: 'base' });
@@ -151,7 +178,7 @@ summary.replaceChildren(
           render: (row) => datasetActions(row),
         },
       ],
-      rows,
+      rows: filteredRows,
       emptyMessage: 'No datasets yet. Upload a CSV to begin.',
     });
 
@@ -161,6 +188,10 @@ summary.replaceChildren(
 sortButton.onclick = () => {
   ascending = !ascending;
   sortButton.textContent = ascending ? 'Sort Z-A' : 'Sort A-Z';
+  renderTable();
+};
+
+qualityFilter.onchange = () => {
   renderTable();
 };
 
