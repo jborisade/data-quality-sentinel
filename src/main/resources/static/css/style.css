@@ -800,3 +800,49 @@ tbody th {
 .downloads {
   margin: var(--space-3) 0;
 }
+
+/* Dashboard summary cards */
+
+.dashboard-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.summary-card {
+  background: #181c22;
+  border: 1px solid #30363d;
+  border-radius: 10px;
+  padding: 24px;
+}
+
+.summary-label {
+  color: #a0aab8;
+  font-size: 14px;
+  margin: 0 0 12px;
+}
+
+.summary-value {
+  color: #80aff5;
+  font-size: 32px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.summary-card:hover {
+  border-color: #80aff5;
+  transition: border-color 0.2s ease;
+}
+
+@media (max-width: 900px) {
+  .dashboard-summary {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .dashboard-summary {
+    grid-template-columns: 1fr;
+  }
+}

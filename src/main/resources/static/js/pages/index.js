@@ -50,7 +50,8 @@ el(
 )
 );
 const results = el('div', { id: 'dataset-results', 'aria-live': 'polite' });
-content.append(header, results);
+const summary = el('div', { class: 'dashboard-summary' });
+content.append(header, summary, results);
 main.replaceChildren(content);
 
 await loadDatasets();
@@ -60,7 +61,32 @@ async function loadDatasets() {
   try {
     const datasets = await listDatasets();
     if (!Array.isArray(datasets)) throw new Error('The datasets response was not a list.');
+    const totalDatasets = datasets.length;
 
+const totalRows = datasets.reduce(
+  (total, dataset) => total + dataset.rowCount, 0
+);
+
+const scoredDatasets = datasets.filter(
+  dataset => Number.isFinite(dataset.latestScore)
+);
+
+const averageScore = scoredDatasets.length > 0
+  ? scoredDatasets.reduce(
+      (total, dataset) => total + dataset.latestScore, 0
+    ) / scoredDatasets.length
+  : null;
+
+const unscoredDatasets = totalDatasets - scoredDatasets.length;
+summary.replaceChildren(
+  createSummaryCard('Total datasets', formatNumber(totalDatasets)),
+  createSummaryCard('Total rows', formatNumber(totalRows)),
+  createSummaryCard(
+    'Average quality score',
+    averageScore === null ? 'N/A' : averageScore.toFixed(1) + '%'
+  ),
+  createSummaryCard('Not yet scored', formatNumber(unscoredDatasets))
+);
     if (datasets.length === 0) {
       results.replaceChildren(
         el(
@@ -139,7 +165,8 @@ sortButton.onclick = () => {
 };
 
 renderTable();
-  } catch (error) {
+} catch (error) {
+    console.error(error);
     showError(results, error, { retry: loadDatasets });
   }
 }
@@ -176,4 +203,12 @@ function sortRuns(runs) {
     if (!Number.isFinite(bTime)) return 1;
     return aTime - bTime;
   });
+}
+function createSummaryCard(label, value) {
+  return el(
+    'div',
+    { class: 'summary-card' },
+    el('p', { class: 'summary-label' }, label),
+    el('h2', { class: 'summary-value' }, value)
+  );
 }
