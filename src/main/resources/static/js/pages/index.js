@@ -21,6 +21,14 @@ import { initLayout } from '../layout.js';
 
 const main = document.getElementById('main');
 
+let ascending = true;
+
+const sortButton = el(
+  'button',
+  { class: 'btn', type: 'button' },
+  'Sort Z-A'
+);
+
 await initLayout();
 setTitle('Datasets');
 
@@ -34,7 +42,12 @@ const header = el(
     el('h1', { id: 'page-title' }, 'Datasets'),
     el('p', { class: 'subtitle' }, 'Upload a CSV or open a dataset to review its quality.')
   ),
-  el('div', { class: 'actions' }, el('a', { class: 'btn', href: 'upload.html' }, 'Upload CSV'))
+el(
+  'div',
+  { class: 'actions' },
+  sortButton,
+  el('a', { class: 'btn', href: 'upload.html' }, 'Upload CSV')
+)
 );
 const results = el('div', { id: 'dataset-results', 'aria-live': 'polite' });
 content.append(header, results);
@@ -79,7 +92,14 @@ async function loadDatasets() {
       })
     );
 
-    const table = buildTable({
+    function renderTable() {
+  rows.sort((a, b) => {
+    return ascending
+      ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      : b.name.localeCompare(a.name, undefined, { sensitivity: 'base' });
+  });
+
+  const table = buildTable({
       caption: 'Your datasets',
       columns: [
         {
@@ -109,7 +129,16 @@ async function loadDatasets() {
       emptyMessage: 'No datasets yet. Upload a CSV to begin.',
     });
 
-    results.replaceChildren(table);
+      results.replaceChildren(table);
+}
+
+sortButton.onclick = () => {
+  ascending = !ascending;
+  sortButton.textContent = ascending ? 'Sort Z-A' : 'Sort A-Z';
+  renderTable();
+};
+
+renderTable();
   } catch (error) {
     showError(results, error, { retry: loadDatasets });
   }
