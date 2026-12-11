@@ -17,7 +17,7 @@ The frontend is in `src/main/resources/static`.
 - Spring Security protects registration, login and logout with CSRF. `GET /csrf`
   issues an `XSRF-TOKEN` cookie; the frontend sends it as `X-XSRF-TOKEN` on
   state-changing requests. New and duplicate valid registration requests use
-  the same public response so the registration page does not disclose whether
+  the same public response, so the registration page does not disclose whether
   an address already exists.
 - Spring Security sends an enforcing Content-Security-Policy header. Scripts,
   styles and API connections are same-origin. A separate `style-src-attr`
