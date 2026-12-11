@@ -34,10 +34,10 @@ The frontend is in `src/main/resources/static`.
 - Dataset listing (`GET /api/datasets`) and dataset profiling
   (`GET /api/datasets/{datasetId}/profile`) are connected to the live backend.
   Profiling reports null/distinct counts, numeric/text/unknown type detection
-  and numeric min/max values. The rules page creates, lists and archives rules.
-  Chunks 9–13 add authenticated run creation and execution for the fixed rule set, including DATE_RANGE and same-user FOREIGN_KEY checks. Chunk 14 connects the report
-  page to the owner-scoped, paginated rejected-entry endpoint. Full-run
-  retrieval and history endpoints remain pending.
+  and numeric min/max values. The rules page creates, lists and archives rules
+  of all 12 rule types (see "Quality rules (Chunk 18)" below). Validation runs,
+  rejected entries, run history, saved reports, the clean-data preview and the
+  CSV and PDF downloads are all connected to the live backend.
 - For frontend-only testing, set `USE_MOCK = true` in `static/js/config.js`
   and use VS Code Live Server. Mock mode does not test real authentication.
 
@@ -66,8 +66,40 @@ On macOS/Linux:
 
 ```bash
 export DB_PASSWORD="your-mysql-password"
-bash mvnw spring-boot:run
+./mvnw spring-boot:run
 ```
+
+On macOS, use `./mvnw` (not `mvnw.cmd`) and put no spaces around `=` in the
+`export` line. If you get "permission denied", run `chmod +x mvnw` once. Start
+the app from Terminal rather than VS Code's Run button.
+
+When the app is ready, Terminal prints:
+
+```text
+App running at: http://localhost:8080
+```
+
+Cmd+click (Mac) or Ctrl+click (Windows) the link to open the app (Chunk 22).
+
+## Datasets dashboard
+
+`index.html` is the home page after login. It shows:
+
+- **Summary cards:** Total datasets, Total rows, Average quality score (the
+  average of each dataset's latest score; `N/A` when nothing is scored yet) and
+  Not yet scored (datasets with no completed run).
+- **Quality filter:** a dropdown with All datasets, Good quality (latest score
+  80% or higher), Needs attention (below 80%) and Not yet scored. The 80%
+  threshold is `SCORE_WARN_BELOW` in `static/js/config.js`.
+- **Sort Z-A / Sort A-Z:** sorts the table by dataset name; the button label
+  switches each time it is pressed.
+- **Upload CSV:** opens the upload page.
+- **Datasets table:** name (links to the profile), rows, latest score, a trend
+  sparkline of the last 8 runs, and actions.
+
+The latest score comes from `GET /api/datasets` (`latestScore`, read from the
+newest completed run in `DatasetRepository`). Filtering and sorting run in the
+browser on data the user already owns, so they add no new endpoint.
 
 ## Integration documents
 
@@ -87,6 +119,12 @@ bash mvnw spring-boot:run
 - `CHUNK_7_RULE_DELETION.md` — the original delete action and the Chunk 9 soft-delete correction.
 - `CHUNK_8_VALIDATION_DESIGN.md` — scoring, rule semantics, rejected-entry storage and validation-engine contract.
 - `CHUNK_9_RUN_FOUNDATION.md` — run creation, active-rule snapshots, status transitions and the soft-delete migration.
+- `CHUNK_14_REJECTED_ROW_RETRIEVAL.md` to `CHUNK_17_FINAL_INTEGRATION.md` — rejected entries, run history, saved reports and final integration.
+- `CHUNK_18_QUALITY_RULES.md` — the expanded rule set: one class per rule, `RuleFactory`, `RuleSettings` and the security evidence table.
+- `CHUNK_19_AUDIT_LOG.md` — audit log of logins, uploads, rule changes and runs, and `GET /api/me/activity`.
+- `CHUNK_20_CLEAN_DATA_PREVIEW_AND_CSV.md` — clean-row preview and clean CSV download.
+- `CHUNK_21_PDF_REPORT_DOWNLOAD.md` — PDF report download (OpenPDF).
+- `CHUNK_22_STARTUP_LINK.md` — the clickable "App running at" link in Terminal.
 
 Read `INTEGRATION_STATUS.md` before setting `USE_MOCK = false`.
 
@@ -99,13 +137,39 @@ regenerated with `py .\\tools\\generate_profile_chunk4_sample.py`.
 
 ## Quality rules (Chunks 5–9)
 
-The fixed rule model and strict parameter validator support `NOT_NULL`,
-`UNIQUE`, numeric `RANGE`, `DATE_RANGE`, `FORMAT` (`EMAIL` and strict ISO
-`DATE`), and `FOREIGN_KEY`. Date rules use typed `LocalDate` parameters and
-fixed YYYY-MM-DD parsing; users cannot submit custom regular expressions or
-SQL. The live rules API can
+Chunks 5–9 started with six fixed rule types (`NOT_NULL`, `UNIQUE`, `RANGE`,
+`DATE_RANGE`, `FORMAT` and `FOREIGN_KEY`). Chunk 18 expanded this to 12 types;
+see the next section. Users still cannot submit SQL. The live rules API can
 create and list active rules. Its DELETE route archives a rule (`is_active =
 FALSE`) rather than physically deleting it, so historical results are retained.
+
+## Quality rules (Chunk 18)
+
+The rule engine in the `rules` package has one final class per rule, built by
+`RuleFactory` from the saved settings. Each rule checks one row
+(`String check(List<String> row)`) and returns a failure message or nothing;
+rules contain no SQL (repositories hold the JdbcTemplate code). Values are
+trimmed first, so extra spaces in messy CSVs don't cause false failures.
+
+| Rule type | What it checks | Settings |
+|---|---|---|
+| `NOT_NULL` | Value is not empty | none |
+| `UNIQUE` | No duplicates in the column | none |
+| `DATA_TYPE` | Value is a NUMBER, INTEGER, DATE or BOOLEAN | `dataType` |
+| `RANGE` | Number is between min and max (inclusive, `BigDecimal`) | `min`, `max` |
+| `LENGTH` | Text length is between limits | `minLength`, `maxLength` |
+| `FORMAT` | Fixed formats such as EMAIL and ISO DATE | `format` |
+| `PATTERN` | Value matches a pattern | `pattern` or `regex` |
+| `ALLOWED_VALUES` | Value is in a fixed list | `values` |
+| `DATE` | Value is a real date, optionally not in the future | `format`, `notInFuture` |
+| `DATE_RANGE` | Date is between two dates | `minDate`, `maxDate` |
+| `CROSS_COLUMN` | Compares two columns (e.g. end date after start date) | `otherColumn`, `operator` |
+| `FOREIGN_KEY` | Value exists in a column of another dataset you own | `refDatasetId`, `refColumn` |
+
+`RuleSettings` rejects missing or unexpected settings before a rule is saved.
+A custom regex is limited to 200 characters and a step limit, so a bad pattern
+cannot freeze the server (ReDoS). Blank values are skipped by every rule except
+`NOT_NULL`. See `CHUNK_18_QUALITY_RULES.md`.
 
 ## Validation design and run foundation (Chunks 8–9)
 
@@ -184,6 +248,41 @@ rejected entries, run history and saved reports. See
 local verification steps. On Windows, rerun the JavaScript/static checks with
 `powershell -ExecutionPolicy Bypass -File .\tools\check-frontend.ps1`.
 
+
+## Audit log (Chunk 19)
+
+The app records who did what and when in the `audit_log` table: logins, failed
+logins, account lockouts, logouts, CSV uploads, rules created and archived,
+completed and failed runs, and attempts to open a dataset or rule that is
+missing or belongs to someone else (`ACCESS_DENIED`). `AuditService` is called
+from `SecurityConfig` and the controllers after each action; if the log can't
+be written it only logs a warning, so the user's action is never blocked.
+Emails are masked (`an***@example.com`), no passwords or cell values are
+stored, and control characters are removed so a file name can't fake extra log
+lines. `GET /api/me/activity` returns the signed-in user's own last 50 lines.
+`AuditLogSchemaMigration` creates the table on older databases. See
+`CHUNK_19_AUDIT_LOG.md`.
+
+## Clean data preview and CSV download (Chunk 20)
+
+After a completed run, the Report page shows a paginated preview of the clean
+rows (rows with no rejected entry) and a **Download clean CSV** button
+(`GET /api/runs/{runId}/clean` and `/clean.csv`). The CSV keeps the original
+headers and protects against CSV/formula injection. See
+`CHUNK_20_CLEAN_DATA_PREVIEW_AND_CSV.md`.
+
+## PDF report download (Chunk 21)
+
+**Download PDF report** (`GET /api/runs/{runId}/report.pdf`) saves the run's
+score, totals, per-rule results and the first 200 rejected entries as a PDF,
+built with OpenPDF 2.0.5 from the saved run, so it always matches the
+on-screen report. See `CHUNK_21_PDF_REPORT_DOWNLOAD.md`.
+
+## Startup link (Chunk 22)
+
+`config/StartupLink` prints `App running at: http://localhost:<port>` once the
+app is ready, using the port the server really opened. See
+`CHUNK_22_STARTUP_LINK.md`.
 
 ## Automated tests and isolated MySQL test database
 
@@ -348,6 +447,6 @@ Fault types that the present rule model still cannot directly express include ar
 
 - `RuleDefinitionValidator` and `RuleParameters` validate the fixed rule contract and accepted parameters.
 - `QualityRuleService` checks that the source dataset, reference dataset and referenced column belong to / exist for the authenticated user before saving a rule.
-- `ValidationRunService` rechecks reference ownership and configuration before creating a run and again during execution. It executes all six fixed rule types described above.
+- `ValidationRunService` rechecks reference ownership and configuration before creating a run and again during execution. It executes all 12 rule types described above.
 - The repository does not contain a separate `RunReportService.java`: saved report retrieval is implemented by `ValidationRunService.getRunReportForUser(...)` and exposed by `RunReportController`.
 - `RejectedRowService` returns paginated rejected row/rule details only for completed runs owned by the signed-in user.

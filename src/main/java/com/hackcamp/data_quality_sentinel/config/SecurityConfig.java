@@ -1,5 +1,7 @@
 package com.hackcamp.data_quality_sentinel.config;
 
+import com.hackcamp.data_quality_sentinel.model.AuditAction;
+import com.hackcamp.data_quality_sentinel.service.AuditService;
 import com.hackcamp.data_quality_sentinel.service.AuthService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -38,6 +40,7 @@ public class SecurityConfig {
             "object-src 'none'");
 
     private final AuthService authService;
+    private final AuditService auditService;
 
     // Keep this false for local http://localhost development. Set
     // APP_COOKIE_SECURE=true when the application is served over HTTPS.
@@ -49,8 +52,9 @@ public class SecurityConfig {
     @Value("${app.security.trust-forwarded-headers:false}")
     private boolean trustForwardedHeaders;
 
-    public SecurityConfig(@Lazy AuthService authService) {
+    public SecurityConfig(@Lazy AuthService authService, @Lazy AuditService auditService) {
         this.authService = authService;
+        this.auditService = auditService;
     }
 
     @Bean
@@ -117,6 +121,7 @@ public class SecurityConfig {
                             logger.info("event=login_success email={} clientIp={}",
                                     AuthService.maskEmail(authentication.getName()),
                                     extractClientIp(request));
+                            auditService.recordForEmail(authentication.getName(), AuditAction.LOGIN_SUCCESS, null);
                             response.sendRedirect("/index.html");
                         })
                         .failureHandler((request, response, exception) -> {
@@ -136,6 +141,9 @@ public class SecurityConfig {
 
                             boolean locked = exception instanceof LockedException
                                     || authService.isLocked(email);
+                            // Many LOGIN_FAILED lines for one email = someone guessing passwords.
+                            auditService.recordForEmail(email,
+                                    locked ? AuditAction.ACCOUNT_LOCKED : AuditAction.LOGIN_FAILED, null);
                             response.sendRedirect(locked
                                     ? "/login.html?locked"
                                     : "/login.html?error");
@@ -143,6 +151,11 @@ public class SecurityConfig {
                         .permitAll())
                 .logout(logout -> logout
                         .logoutUrl("/logout")
+                        .addLogoutHandler((request, response, authentication) -> {
+                            if (authentication != null) {
+                                auditService.recordForEmail(authentication.getName(), AuditAction.LOGOUT, null);
+                            }
+                        })
                         .logoutSuccessUrl("/login.html?loggedOut=1")
                         .invalidateHttpSession(true)
                         .clearAuthentication(true)

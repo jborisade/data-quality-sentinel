@@ -1,8 +1,10 @@
 package com.hackcamp.data_quality_sentinel.controller;
 
+import com.hackcamp.data_quality_sentinel.model.AuditAction;
 import com.hackcamp.data_quality_sentinel.model.QualityRule;
 import com.hackcamp.data_quality_sentinel.model.RuleCreateRequest;
 import com.hackcamp.data_quality_sentinel.security.CurrentUserHelper;
+import com.hackcamp.data_quality_sentinel.service.AuditService;
 import com.hackcamp.data_quality_sentinel.service.QualityRuleService;
 import com.hackcamp.data_quality_sentinel.service.ReferencedDatasetNotAvailableException;
 import org.springframework.http.HttpStatus;
@@ -29,12 +31,15 @@ public class QualityRuleController {
 
     private final QualityRuleService qualityRuleService;
     private final CurrentUserHelper currentUserHelper;
+    private final AuditService auditService;
 
     public QualityRuleController(
             QualityRuleService qualityRuleService,
-            CurrentUserHelper currentUserHelper) {
+            CurrentUserHelper currentUserHelper,
+            AuditService auditService) {
         this.qualityRuleService = qualityRuleService;
         this.currentUserHelper = currentUserHelper;
+        this.auditService = auditService;
     }
 
     /** GET /api/datasets/{datasetId}/rules */
@@ -51,6 +56,8 @@ public class QualityRuleController {
         Optional<List<QualityRule>> rules =
                 qualityRuleService.listRulesForUser(datasetId, userId);
         if (rules.isEmpty()) {
+            // The id goes in the details: it may not exist, so it can't go in dataset_id.
+            auditService.record(userId, null, AuditAction.ACCESS_DENIED, "rules of dataset " + datasetId);
             return notFound(DATASET_NOT_FOUND);
         }
 
@@ -75,9 +82,13 @@ public class QualityRuleController {
             Optional<QualityRule> created =
                     qualityRuleService.createRuleForUser(datasetId, userId, request);
             if (created.isEmpty()) {
+                auditService.record(userId, null, AuditAction.ACCESS_DENIED, "add rule to dataset " + datasetId);
                 return notFound(DATASET_NOT_FOUND);
             }
-            return ResponseEntity.status(HttpStatus.CREATED).body(created.get());
+            QualityRule rule = created.get();
+            auditService.record(userId, datasetId, AuditAction.RULE_CREATED,
+                    "rule " + rule.id() + ": " + rule.type() + " on " + rule.column());
+            return ResponseEntity.status(HttpStatus.CREATED).body(rule);
         } catch (ReferencedDatasetNotAvailableException exception) {
             return notFound(exception.getMessage());
         } catch (IllegalArgumentException exception) {
@@ -96,8 +107,10 @@ public class QualityRuleController {
             return badRequest("Invalid rule ID.");
         }
         if (!qualityRuleService.deleteRuleForUser(ruleId, userId)) {
+            auditService.record(userId, null, AuditAction.ACCESS_DENIED, "archive rule " + ruleId);
             return notFound("Rule not found or you do not have access to it.");
         }
+        auditService.record(userId, null, AuditAction.RULE_ARCHIVED, "rule " + ruleId);
         return ResponseEntity.noContent().build();
     }
 

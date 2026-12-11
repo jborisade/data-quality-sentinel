@@ -1,5 +1,7 @@
 package com.hackcamp.data_quality_sentinel.controller;
 
+import com.hackcamp.data_quality_sentinel.model.AuditAction;
+import com.hackcamp.data_quality_sentinel.service.AuditService;
 import com.hackcamp.data_quality_sentinel.logging.SafeLogThrowable;
 import com.hackcamp.data_quality_sentinel.model.DatasetSummary;
 import com.hackcamp.data_quality_sentinel.security.CurrentUserHelper;
@@ -35,15 +37,18 @@ public class UploadController {
     private final CsvImportService csvImportService;
     private final DatasetService datasetService;
     private final CurrentUserHelper currentUserHelper;
+    private final AuditService auditService;
 
     public UploadController(
             CsvImportService csvImportService,
             DatasetService datasetService,
-            CurrentUserHelper currentUserHelper) {
+            CurrentUserHelper currentUserHelper,
+            AuditService auditService) {
 
         this.csvImportService = csvImportService;
         this.datasetService = datasetService;
         this.currentUserHelper = currentUserHelper;
+        this.auditService = auditService;
     }
 
     /**
@@ -175,6 +180,9 @@ public class UploadController {
                     fileHash,
                     csvData
             );
+
+            auditService.record(userId, datasetId, AuditAction.DATASET_UPLOADED,
+                    "file " + filename + ", " + csvData.getRows().size() + " rows");
 
             // 8. Return the existing successful-upload response shape.
             return ResponseEntity.ok(Map.of(

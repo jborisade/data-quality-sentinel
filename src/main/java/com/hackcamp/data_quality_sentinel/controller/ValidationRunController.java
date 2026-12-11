@@ -1,5 +1,7 @@
 package com.hackcamp.data_quality_sentinel.controller;
 
+import com.hackcamp.data_quality_sentinel.model.AuditAction;
+import com.hackcamp.data_quality_sentinel.service.AuditService;
 import com.hackcamp.data_quality_sentinel.logging.SafeLogThrowable;
 import com.hackcamp.data_quality_sentinel.model.CompletedRunResponse;
 import com.hackcamp.data_quality_sentinel.model.RunHistoryItem;
@@ -37,12 +39,15 @@ public class ValidationRunController {
 
     private final ValidationRunService validationRunService;
     private final CurrentUserHelper currentUserHelper;
+    private final AuditService auditService;
 
     public ValidationRunController(
             ValidationRunService validationRunService,
-            CurrentUserHelper currentUserHelper) {
+            CurrentUserHelper currentUserHelper,
+            AuditService auditService) {
         this.validationRunService = validationRunService;
         this.currentUserHelper = currentUserHelper;
+        this.auditService = auditService;
     }
 
     /**
@@ -105,6 +110,7 @@ public class ValidationRunController {
         }
 
         if (preparation.isEmpty()) {
+            auditService.record(userId, null, AuditAction.ACCESS_DENIED, "run checks on dataset " + datasetId);
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", DATASET_NOT_FOUND));
         }
 
@@ -112,6 +118,8 @@ public class ValidationRunController {
         try {
             CompletedRunResponse completed = validationRunService.executePreparedRunForUser(
                     preparation.get(), userId);
+            auditService.record(userId, datasetId, AuditAction.RUN_COMPLETED, "run " + runId
+                    + ", score " + completed.score() + ", " + completed.totalRows() + " rows");
             return ResponseEntity.ok(completed);
         } catch (RuntimeException exception) {
             // Keep exception types and stack frames for server-side diagnosis,
@@ -148,6 +156,7 @@ public class ValidationRunController {
                 );
             }
 
+            auditService.record(userId, datasetId, AuditAction.RUN_FAILED, "run " + runId);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(Map.of("error", "The validation run could not be completed. Please try again."));
         }

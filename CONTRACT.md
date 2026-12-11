@@ -62,6 +62,20 @@ Success:
 
 Unauthenticated requests return HTTP 401.
 
+### `GET /api/me/activity`
+
+Returns the signed-in user's own last 50 audit log lines, newest first.
+401 when not logged in. There is no way to read another user's lines.
+
+```json
+[
+  { "id": 41, "action": "RUN_COMPLETED", "datasetId": 3, "details": "run 12, score 78.98, 6000 rows", "createdAt": "2026-12-09T18:10:00Z" },
+  { "id": 40, "action": "RULE_CREATED", "datasetId": 3, "details": "rule 7: RANGE on age", "createdAt": "2026-12-09T18:09:12Z" }
+]
+```
+
+`details` is untrusted text (it can contain a file name) and must be rendered as text.
+
 ### CSRF
 
 `GET /csrf` materializes the `XSRF-TOKEN` cookie. For POST/PUT/PATCH/DELETE requests the frontend sends that cookie value in
@@ -421,6 +435,20 @@ characters. All numbers come from the saved run; nothing is recalculated.
 Error answers for the two download routes are JSON (`{ "error": "..." }`), so
 `api.js` fetches them and only starts a download on HTTP 200. Download
 responses send `Cache-Control: no-store`.
+
+## Startup link (Chunk 22)
+
+Not an API route. When the application is ready (`ApplicationReadyEvent`),
+`config/StartupLink` prints one line to standard output:
+
+```text
+App running at: http://localhost:<port>
+```
+
+`<port>` is the port the server actually opened (`local.server.port`, default
+`8080`). Terminals show it as a clickable link to the frontend. The line holds
+no credentials, session data or dataset content, and it is not printed if
+startup fails.
 
 ## Common status codes and security requirements
 

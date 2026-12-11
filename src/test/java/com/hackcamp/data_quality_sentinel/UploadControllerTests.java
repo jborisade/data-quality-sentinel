@@ -147,7 +147,9 @@ class UploadControllerTests {
         return new UploadController(
                 new CsvImportService(),
                 datasets,
-                new AuthenticatedCurrentUserHelper());
+                new AuthenticatedCurrentUserHelper(),
+                // No database here: the audit service just logs a warning and carries on
+                new com.hackcamp.data_quality_sentinel.service.AuditService(null, null));
     }
 
     private static MockMultipartFile csvFile(String originalFilename, String contents) {
